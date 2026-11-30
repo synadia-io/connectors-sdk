@@ -362,6 +362,93 @@ func TestStatusSchema(t *testing.T) {
 	}
 }
 
+// TestSinkStatusSchema validates status.schema.json against the sink example
+// (sink.md, status.md D-7): a JetStream sink's cursor carries its durable's
+// num_pending and ack_pending, both non-negative integer counts, inside the
+// closed cursor object, and a core NATS sink reports a null cursor.
+func TestSinkStatusSchema(t *testing.T) {
+	sch := compileSchema(t, "status.schema.json")
+	golden := loadJSONObject(t, filepath.Join("examples", "status.sink.json"))
+
+	tests := []struct {
+		name        string
+		mutate      func(m map[string]any)
+		wantErr     bool
+		wantKeyword string
+		wantLoc     string
+	}{
+		{
+			name:    "parked sink example with num_pending and ack_pending cursor",
+			mutate:  func(m map[string]any) {},
+			wantErr: false,
+		},
+		{
+			name: "core NATS sink reports a null cursor",
+			mutate: func(m map[string]any) {
+				m["cursor"] = nil
+			},
+			wantErr: false,
+		},
+		{
+			name: "negative num_pending is absurd (a count has no negative value)",
+			mutate: func(m map[string]any) {
+				cursor := m["cursor"].(map[string]any)
+				cursor["num_pending"] = -1
+			},
+			wantErr:     true,
+			wantKeyword: "minimum",
+			wantLoc:     "num_pending",
+		},
+		{
+			name: "negative ack_pending is absurd (a count has no negative value)",
+			mutate: func(m map[string]any) {
+				cursor := m["cursor"].(map[string]any)
+				cursor["ack_pending"] = -1
+			},
+			wantErr:     true,
+			wantKeyword: "minimum",
+			wantLoc:     "ack_pending",
+		},
+		{
+			name: "fractional num_pending is not a count",
+			mutate: func(m map[string]any) {
+				cursor := m["cursor"].(map[string]any)
+				cursor["num_pending"] = 1.5
+			},
+			wantErr:     true,
+			wantKeyword: "type",
+			wantLoc:     "num_pending",
+		},
+		{
+			name: "other consumer info counts are not cursor fields",
+			mutate: func(m map[string]any) {
+				cursor := m["cursor"].(map[string]any)
+				cursor["num_redelivered"] = 3
+			},
+			wantErr:     true,
+			wantKeyword: "additionalProperties",
+			wantLoc:     "cursor",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := cloneObject(golden)
+			tt.mutate(m)
+			err := sch.Validate(m)
+			if tt.wantErr && err == nil {
+				t.Fatalf("Validate() = nil, want error")
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("Validate() = %v, want nil", err)
+			}
+			if tt.wantErr && !errorHasKeywordAt(err, tt.wantKeyword, tt.wantLoc) {
+				t.Errorf("Validate() = %v, want failure at keyword %q loc %q", err, tt.wantKeyword, tt.wantLoc)
+			}
+		})
+	}
+}
+
 // TestExampleSpecConfigPair validates that examples/config.mongodb.json (a
 // config document, D-2) satisfies the config_schema embedded in
 // examples/spec.mongodb.json (a spec document, D-12), and that an unknown

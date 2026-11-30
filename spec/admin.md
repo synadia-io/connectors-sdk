@@ -42,6 +42,9 @@ Skips the poison item that caused a park, then behaves like `resume`.
 Request body: `{"key": string}` — the connector-defined key
 identifying the item to skip (e.g. a resume-token position, a message
 id; the key's shape is connector-specific and not standardized here).
+A sink's key is the exception: `sink.md` defines it as the `seq=` its
+park reason names, a stream sequence on a durable (D-19) or, on core
+NATS, the sink's own message counter.
 **Error if unsupported by this connector, or if not currently
 parked** — skip is meaningless outside a park, and not every connector
 has a well-defined notion of "skip this one item" (an unsupported

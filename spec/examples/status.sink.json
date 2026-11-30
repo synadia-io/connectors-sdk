@@ -1,0 +1,17 @@
+{
+  "contract": "synadia.connector/v1",
+  "state": "parked",
+  "reason": "write-rejected seq=1042",
+  "since": "2026-11-27T09:30:00Z",
+  "cursor": {
+    "num_pending": 2400,
+    "ack_pending": 59
+  },
+  "counters": {
+    "written": 1041,
+    "errors": 1
+  },
+  "admin": "$CONNECTOR.prod.admin.orders-sink",
+  "connector_id": "orders-sink",
+  "workload_id": "wl-5d21e7"
+}
