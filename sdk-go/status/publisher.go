@@ -129,10 +129,10 @@ func (p *Publisher) SetState(s State, reason string) {
 	p.publish(snap)
 }
 
-// SetCursor replaces the current D-7 lag/backfill report wholesale — both
-// BehindMs and Backfill are overwritten, even when c leaves one of them nil.
-// Use SetBehind or SetBackfill instead when only one half of the cursor is
-// known at the call site and the other must be left as it is. Like those two,
+// SetCursor replaces the current D-7 lag/backfill report wholesale — every
+// field is overwritten, even when c leaves it nil. Use SetBehind, SetBackfill
+// or SetPending instead when only one part of the cursor is known at the call
+// site and the rest must be left as it is. Like those,
 // SetCursor does not publish immediately — it is expected to be called
 // frequently (e.g. once per polled batch), and D-5 only requires the periodic
 // republish plus immediate publish on state change. c is deep-copied so the
@@ -182,8 +182,8 @@ func (p *Publisher) SetBehind(d time.Duration) {
 // SetBehind absorbs; a negative count is a connector bug, so the status
 // document shows it (status.schema.json rejects it) rather than hiding it.
 //
-// Neither SetBehind nor SetBackfill can remove its half of the cursor. To
-// drop one, call SetCursor with that half left nil.
+// None of SetBehind, SetBackfill and SetPending can remove its part of the
+// cursor. To drop one, call SetCursor with that part left nil.
 func (p *Publisher) SetBackfill(b Backfill) {
 	if p == nil {
 		return
@@ -194,6 +194,30 @@ func (p *Publisher) SetBackfill(b Backfill) {
 	}
 	bf := b
 	p.doc.Cursor.Backfill = &bf
+	p.mu.Unlock()
+}
+
+// SetPending sets a sink's durable counts in the D-7 cursor (spec/sink.md):
+// numPending, the messages the durable has yet to deliver, and ackPending,
+// the messages it has delivered that are not yet acked. It creates the
+// Cursor on first use and leaves BehindMs and Backfill as they are. Like
+// SetCursor it updates only the in-memory document: it does not publish
+// immediately (D-5).
+//
+// Both are stored as given. They come from consumer info, which never
+// reports a negative count, so a negative one is a bug the status document
+// shows (status.schema.json rejects it) rather than hides, as for
+// SetBackfill.
+func (p *Publisher) SetPending(numPending, ackPending int64) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.doc.Cursor == nil {
+		p.doc.Cursor = &Cursor{}
+	}
+	p.doc.Cursor.NumPending = &numPending
+	p.doc.Cursor.AckPending = &ackPending
 	p.mu.Unlock()
 }
 
@@ -296,21 +320,29 @@ func clampBehindMs(c *Cursor) {
 	c.BehindMs = &zero
 }
 
-// cloneCursor deep-copies c (including its BehindMs and Backfill pointer
-// fields) so neither the Publisher's internal state nor a caller-held
-// Cursor can be mutated through the other's pointers.
+// cloneCursor deep-copies c (including every pointer field) so neither the
+// Publisher's internal state nor a caller-held Cursor can be mutated through
+// the other's pointers.
 func cloneCursor(c *Cursor) *Cursor {
 	if c == nil {
 		return nil
 	}
 	clone := *c
-	if c.BehindMs != nil {
-		v := *c.BehindMs
-		clone.BehindMs = &v
-	}
+	clone.BehindMs = cloneInt(c.BehindMs)
+	clone.NumPending = cloneInt(c.NumPending)
+	clone.AckPending = cloneInt(c.AckPending)
 	if c.Backfill != nil {
 		bf := *c.Backfill
 		clone.Backfill = &bf
 	}
 	return &clone
+}
+
+// cloneInt returns a pointer to a copy of *v, or nil for a nil v.
+func cloneInt(v *int64) *int64 {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
 }
