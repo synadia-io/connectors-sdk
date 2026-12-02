@@ -453,6 +453,50 @@ func TestPublisher_SetBackfillThenSetBehind_BothLandInCursor(t *testing.T) {
 	}
 }
 
+// TestPublisher_SetPending_LeavesTheRestOfTheCursor guards that SetPending,
+// a sink's durable counts, composes with SetBehind and SetBackfill in either
+// order, that a later call replaces both counts, and that SetCursor still
+// replaces the whole cursor.
+func TestPublisher_SetPending_LeavesTheRestOfTheCursor(t *testing.T) {
+	nc, cleanup := startTestServer(t)
+	defer cleanup()
+
+	p := status.NewPublisher(nc, testIdentity())
+
+	p.SetPending(10, 2)
+	if snap := p.Snapshot(); snap.Cursor == nil || snap.Cursor.BehindMs != nil || snap.Cursor.Backfill != nil {
+		t.Fatalf("after SetPending on a nil cursor, Cursor = %+v, want only the counts", snap.Cursor)
+	}
+	p.SetBehind(7 * time.Millisecond)
+	p.SetBackfill(status.Backfill{Copied: 3})
+	p.SetPending(20, 4)
+
+	snap := p.Snapshot()
+	c := snap.Cursor
+	if c == nil || c.NumPending == nil || *c.NumPending != 20 || c.AckPending == nil || *c.AckPending != 4 {
+		t.Fatalf("Cursor = %+v, want NumPending 20 and AckPending 4", c)
+	}
+	if c.BehindMs == nil || *c.BehindMs != 7 || c.Backfill == nil || c.Backfill.Copied != 3 {
+		t.Fatalf("Cursor = %+v, want BehindMs 7 and Backfill {Copied:3} left in place", c)
+	}
+
+	// The snapshot is a copy: changing it, or a later SetPending, must not
+	// reach the other.
+	*c.NumPending = 999
+	p.SetPending(30, 6)
+	if again := p.Snapshot(); *again.Cursor.NumPending != 30 || *again.Cursor.AckPending != 6 {
+		t.Errorf("Cursor = %+v, want NumPending 30 and AckPending 6", again.Cursor)
+	}
+	if *snap.Cursor.AckPending != 4 {
+		t.Errorf("an earlier snapshot changed: AckPending = %d, want 4", *snap.Cursor.AckPending)
+	}
+
+	p.SetCursor(status.Cursor{})
+	if c := p.Snapshot().Cursor; c == nil || c.NumPending != nil || c.AckPending != nil {
+		t.Errorf("after SetCursor(Cursor{}), Cursor = %+v, want the counts cleared", c)
+	}
+}
+
 // TestPublisher_Snapshot_IsIndependentOfLaterSetterCalls guards that a
 // Snapshot taken before SetBehind/SetBackfill (seeded via SetCursor) is
 // unaffected by setter calls that come after it, and that neither setter

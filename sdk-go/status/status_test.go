@@ -152,6 +152,54 @@ func TestDocument_NilCursorAndCountersMarshalNull(t *testing.T) {
 	}
 }
 
+// TestDocument_SinkCursorValidates guards a sink's cursor (spec/sink.md,
+// "Status"): num_pending and ack_pending marshal under the keys
+// status.schema.json defines, alone or beside the other cursor fields, and a
+// negative count fails the schema rather than passing unnoticed.
+func TestDocument_SinkCursorValidates(t *testing.T) {
+	schema := compileStatusSchema(t)
+	pending, acks := int64(2400), int64(59)
+
+	doc := sampleDocument(status.Parked)
+	doc.Reason = "write-rejected seq=1042"
+	doc.Cursor = &status.Cursor{NumPending: &pending, AckPending: &acks}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal Document: %v", err)
+	}
+	instance := decodeJSONObject(t, data)
+	if err := schema.Validate(instance); err != nil {
+		t.Fatalf("status.schema.json validation failed: %v", err)
+	}
+	cursor, _ := instance["cursor"].(map[string]any)
+	if cursor["num_pending"] != float64(2400) || cursor["ack_pending"] != float64(59) {
+		t.Errorf("cursor = %v, want num_pending 2400 and ack_pending 59", cursor)
+	}
+	if len(cursor) != 2 {
+		t.Errorf("cursor = %v, want only num_pending and ack_pending (omitempty)", cursor)
+	}
+
+	doc = sampleDocument(status.Running)
+	doc.Cursor.NumPending, doc.Cursor.AckPending = &pending, &acks
+	data, err = json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal Document: %v", err)
+	}
+	if err := schema.Validate(decodeJSONObject(t, data)); err != nil {
+		t.Errorf("a cursor with every field fails status.schema.json: %v", err)
+	}
+
+	negative := int64(-1)
+	doc.Cursor.NumPending = &negative
+	data, err = json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal Document: %v", err)
+	}
+	if err := schema.Validate(decodeJSONObject(t, data)); err == nil {
+		t.Error("Validate() error = nil, want an error for a negative num_pending")
+	}
+}
+
 // TestDocument_ExtraFieldFailsValidation guards against tag drift: if a
 // stray key ever appeared in a marshaled Document (a rename that didn't
 // keep status.schema.json's additionalProperties:false in mind), the

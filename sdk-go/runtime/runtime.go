@@ -154,7 +154,7 @@ type Hooks struct {
 // identity (D-3), the connector's own NATS connection (the one status and
 // admin already share — a connector must not open a second), and the status
 // publisher it reports progress through (SetCursor/SetBehind/SetBackfill/
-// Add/SetState).
+// SetPending/Add/SetState).
 type Runtime struct {
 	ID     identity.Identity
 	Conn   *nats.Conn

@@ -46,9 +46,16 @@ type Backfill struct {
 // milliseconds); Backfill is progress for a connector still copying
 // historical data. A connector reports whichever applies to its current
 // phase: both, either, or neither.
+//
+// NumPending and AckPending are a sink's durable counts (spec/sink.md): the
+// messages the durable has yet to deliver, its canonical lag number, and the
+// messages it has delivered that are not yet acked, both from consumer info
+// as of the sink's last read of it.
 type Cursor struct {
-	BehindMs *int64    `json:"behind_ms,omitempty"`
-	Backfill *Backfill `json:"backfill,omitempty"`
+	BehindMs   *int64    `json:"behind_ms,omitempty"`
+	Backfill   *Backfill `json:"backfill,omitempty"`
+	NumPending *int64    `json:"num_pending,omitempty"`
+	AckPending *int64    `json:"ack_pending,omitempty"`
 }
 
 // Document is the status document published to a connector's status
