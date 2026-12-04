@@ -310,6 +310,12 @@ func (hs *harness) serve(ctx context.Context, cfgErr error) {
 			if !hs.ctl.park(ctx, reason) {
 				return
 			}
+			if reason == reasonConfigInvalid {
+				// A resume out of a config park re-reads the document,
+				// whoever parked (lifecycle.md): a Run hook that rejected
+				// a value in it would otherwise see the same value again.
+				pending = loadConfig(hs.cfg)
+			}
 		}
 	}
 }

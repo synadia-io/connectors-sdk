@@ -209,3 +209,56 @@ func TestRunHarness_NoConfigDocumentLeavesFlagValues(t *testing.T) {
 		t.Errorf("exit code = %d, want 0", code)
 	}
 }
+
+// TestRunHarness_ResumeRereadsTheDocumentForAHookConfigPark guards the same
+// resume path for a "config-invalid" park the Run hook returns, as a
+// connector does when it rejects a value in the document: the resume
+// re-reads the document before Run is entered again, so a value fixed in
+// the meantime is seen.
+func TestRunHarness_ResumeRereadsTheDocumentForAHookConfigPark(t *testing.T) {
+	obs, sub := startHarnessEnv(t)
+	path := writeConfigDoc(t, `{"database":"orders","batch":0}`)
+
+	var cfg testConfig
+	var lastBatch atomic.Int32
+	running := make(chan struct{})
+	h := runtime.Hooks{
+		Run: func(ctx context.Context, rt *runtime.Runtime) error {
+			lastBatch.Store(int32(cfg.Batch))
+			if cfg.Batch < 1 {
+				return runtime.Park("config-invalid")
+			}
+			close(running)
+			<-ctx.Done()
+			return nil
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	codes := make(chan int, 1)
+	go func() {
+		codes <- runtime.RunHarness(ctx, nil, "test-connector", "1.0.0", &cfg, testCaps, h)
+	}()
+
+	if got := waitForState(t, sub, status.Parked).Reason; got != "config-invalid" {
+		t.Fatalf("reason = %q, want config-invalid", got)
+	}
+	if err := os.WriteFile(path, []byte(`{"database":"orders","batch":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if errHeader := adminRequest(t, obs, "resume", nil); errHeader != "" {
+		t.Fatalf("admin resume returned an error: %s", errHeader)
+	}
+	select {
+	case <-running:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("after the document was fixed and resumed, Run saw batch=%d, want 1: the document was not re-read",
+			lastBatch.Load())
+	}
+
+	cancel()
+	if code := waitForExit(t, codes); code != 0 {
+		t.Errorf("exit code = %d, want 0", code)
+	}
+}
