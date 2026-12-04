@@ -25,7 +25,7 @@
     },
     "cursor": {
       "type": ["object", "null"],
-      "description": "Lag reporting (D-7). Null for a connector with no cursor concept (e.g. a sink). An object may report behind_ms, backfill, both, or neither, depending on connector phase.",
+      "description": "Lag reporting (D-7). Null for a connector with no cursor concept (e.g. a sink on core NATS). An object may report behind_ms, backfill, both, or neither, depending on connector phase; a sink reading a durable reports num_pending and ack_pending (sink.md).",
       "properties": {
         "behind_ms": {
           "type": "integer",
@@ -48,6 +48,16 @@
           },
           "required": ["copied", "done"],
           "additionalProperties": false
+        },
+        "num_pending": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sink lag: the messages the sink's durable has yet to deliver, from consumer info's num_pending. The one canonical lag number for a sink reading a durable (sink.md). Never negative — a count has no meaningful negative value."
+        },
+        "ack_pending": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The messages the sink's durable has delivered that are not yet acked, from consumer info's num_ack_pending (sink.md). Never negative — a count has no meaningful negative value."
         }
       },
       "additionalProperties": false

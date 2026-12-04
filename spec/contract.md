@@ -3,9 +3,9 @@
 Language-neutral contract identifier and the mechanics every connector,
 in any language, honors to be recognized as a connector rather than an
 arbitrary workload. The individual surfaces (manifest, config document,
-status, admin, checkpoint, credentials, transformer) each have their own
-normative doc in this directory; this file is the umbrella that ties
-their entrypoint mechanics and capability set together.
+status, admin, checkpoint, credentials, transformer, sink) each have
+their own normative doc in this directory; this file is the umbrella
+that ties their entrypoint mechanics and capability set together.
 
 ## Contract identifier
 
@@ -108,6 +108,8 @@ without probing behavior first.
   (D-6), lag reporting (D-7), publish cadence (D-5).
 - **Admin** — `admin.md`: the NATS micro surface (D-8).
 - **Lifecycle** — `lifecycle.md`: park (D-15) and drain (D-16).
+- **Sink** — `sink.md`: ack after the write (D-17), hold and retry
+  (D-18), park reasons and the skip key (D-19).
 - **Checkpoint** — `checkpoint.md`: KV bucket naming and the
   another-writer guard (D-9).
 - **Credentials** — `credentials.md`: the requested claim set (D-10).

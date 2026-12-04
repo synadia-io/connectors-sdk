@@ -52,6 +52,7 @@ go get github.com/synadia-io/connectors-sdk/sdk-go/bloblang
 | `identity` | Runtime identity from the launch environment, and the names derived from it |
 | `checkpoint` | Revision-checked checkpoint store on JetStream KV |
 | `jsresource` | Creates or validates the stream a connector publishes into and the consumer it reads from |
+| `sink` | A sink's consume loop over a durable or core NATS: batching, ack after the write, hold and retry, park, skip and drain |
 | `subject` | Subject, token and stream/consumer name rules |
 | `natsmsg` | Message size against `max_payload`, and header-name rules |
 | `transform` | The per-message transform interface that backends implement, and the routing guard every publish path checks transform output against |

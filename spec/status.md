@@ -2,8 +2,9 @@
 
 Language-neutral contract for a connector's self-reported state: what
 it publishes, where, how often, and the wire shape of the document
-itself. Schema: `status.schema.json`. Example:
-`examples/status.parked.json`.
+itself. Schema: `status.schema.json`. Examples:
+`examples/status.parked.json`, and `examples/status.sink.json` for a
+sink (`sink.md`).
 
 ## Runtime identity (D-3)
 
@@ -86,6 +87,12 @@ One canonical lag number, reported inside `cursor`:
   reported as `0`, never omitted and never negative.
 - **Backfill connectors**: `cursor.backfill.copied` (`int64` count) and
   `cursor.backfill.done` (`bool`).
+- **Sinks reading a durable** (`sink.md`): `cursor.num_pending` (`int64`
+  count), the messages the durable has yet to deliver, and
+  `cursor.ack_pending` (`int64` count), the messages it has delivered
+  that are not yet acked. Both are the durable's counts from consumer
+  info (`num_pending` and `num_ack_pending` there), as of the sink's
+  last read of it.
 
 **There is deliberately no percentage field.** A "percent complete"
 number needs a denominator, and no denominator exists in general — a
@@ -98,8 +105,10 @@ backfill-percentage subtest of `TestStatusSchema` in `spec_test.go`).
 
 A connector reports whichever of `behind_ms` / `backfill` apply to its
 current phase — both, either, or neither (a connector that has
-finished backfill and has no CDC concept, or a sink, may report a null
-`cursor` entirely).
+finished backfill and has no CDC concept may report a null `cursor`
+entirely). A sink that reads a durable reports `num_pending` and
+`ack_pending`, with `num_pending` as its canonical lag number. A sink
+on core NATS has no such count and reports a null `cursor`.
 
 ## Field reference
 
