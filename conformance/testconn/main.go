@@ -19,7 +19,8 @@
 // ordinary message, parks on the literal body "poison", and on the body
 // "route:<subject>" publishes to <subject> if its routing guard
 // (transform.Guard over <configured subject>.out.>) allows it, else an
-// `.error` notice.
+// `.error` notice. With `mode: sink` in its config document it is a sink
+// instead (sink.go), for conformance/sinksuite (spec/sink.md).
 package main
 
 import (
@@ -51,12 +52,26 @@ var capabilities = []string{"check", "status", "park"}
 // required field, a field with a schema default, and a field marked
 // x-display.secret so the D-4 unresolved-secret guard has something to
 // trip over the same way a real connector's credential field would.
+//
+// Mode and the fields after it are sink mode's (sink.go): Mode "sink"
+// selects it, and the sink then reads Durable on Stream, filtered to
+// Subject, with RetryBudgetMS as its retry budget, and writes to the file
+// Output.
 type Config struct {
 	Subject   string `json:"subject" schema:"required" display:"label=Subject,order=1"`
 	Greeting  string `json:"greeting,omitempty" schema:"default=hello" display:"label=Greeting,order=2"`
 	APIKey    string `json:"api_key,omitempty" display:"secret,label=API Key,order=3"`
 	FailCheck bool   `json:"fail_check,omitempty" display:"label=Fail Check,order=4"`
+
+	Mode          string `json:"mode,omitempty" schema:"enum=sink" display:"label=Mode,order=5"`
+	Stream        string `json:"stream,omitempty" display:"label=Stream,order=6"`
+	Durable       string `json:"durable,omitempty" display:"label=Durable,order=7"`
+	RetryBudgetMS int64  `json:"retry_budget_ms,omitempty" display:"label=Retry Budget (ms),order=8"`
+	Output        string `json:"output,omitempty" display:"label=Output File,order=9"`
 }
+
+// modeSink is the Mode that makes testconn a sink.
+const modeSink = "sink"
 
 func registerFlags(fs *flag.FlagSet) *Config {
 	cfg := &Config{}
@@ -64,6 +79,11 @@ func registerFlags(fs *flag.FlagSet) *Config {
 	fs.StringVar(&cfg.Greeting, "greeting", "hello", "unused demo field with a schema default")
 	fs.StringVar(&cfg.APIKey, "api-key", "", "unused demo secret-marked field")
 	fs.BoolVar(&cfg.FailCheck, "fail-check", false, "check mode reports failure when set")
+	fs.StringVar(&cfg.Mode, "mode", "", `"sink" to run as a sink`)
+	fs.StringVar(&cfg.Stream, "stream", "", "sink mode: the stream the durable reads")
+	fs.StringVar(&cfg.Durable, "durable", "", "sink mode: the durable to read")
+	fs.Int64Var(&cfg.RetryBudgetMS, "retry-budget-ms", 0, "sink mode: the retry budget, in milliseconds")
+	fs.StringVar(&cfg.Output, "output", "", "sink mode: the file the sink writes to")
 	return cfg
 }
 
@@ -75,11 +95,34 @@ func runMain() int {
 	cfg := registerFlags(flag.CommandLine)
 	flag.Parse()
 
+	// The hooks are fixed before Main loads the config document, so each
+	// one picks the mode's behavior when it is called, from the loaded
+	// document's mode.
+	sf := newSinkFixture(cfg)
 	return runtime.Main("testconn", version, cfg, capabilities, runtime.Hooks{
-		Probe:  func(ctx context.Context) error { return probe(cfg) },
-		Run:    func(ctx context.Context, rt *runtime.Runtime) error { return run(ctx, rt, cfg) },
-		Resume: resume,
-		Skip:   skip,
+		Probe: func(ctx context.Context) error { return probe(cfg) },
+		Run: func(ctx context.Context, rt *runtime.Runtime) error {
+			switch cfg.Mode {
+			case "":
+				return run(ctx, rt, cfg)
+			case modeSink:
+				return sf.sink.Run(ctx, rt)
+			default:
+				return fmt.Errorf("mode %q: want %q or none", cfg.Mode, modeSink)
+			}
+		},
+		Resume: func(ctx context.Context, rt *runtime.Runtime) error {
+			if cfg.Mode == modeSink {
+				return sf.resume(ctx, rt)
+			}
+			return resume(ctx, rt)
+		},
+		Skip: func(ctx context.Context, rt *runtime.Runtime, key string) error {
+			if cfg.Mode == modeSink {
+				return sf.sink.Skip(ctx, rt, key)
+			}
+			return skip(ctx, rt, key)
+		},
 	})
 }
 
