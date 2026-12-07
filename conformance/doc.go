@@ -23,6 +23,8 @@
 //     documents and calls its admin endpoints.
 //   - natsenv: an embedded NATS server with JetStream and start/stop/restart.
 //   - specschema: loads and validates against the spec/ JSON Schemas.
+//   - sinksuite: the sink scenarios (spec/sink.md), which a connector's own
+//     sink runs against itself.
 //   - testconn (a separate module, conformance/testconn): the fixture
 //     connector the suite is developed against.
 //
