@@ -139,18 +139,18 @@ type Suite struct {
 	// resume scenario needs one way to fail a write, and with both it
 	// would leave one of them untried.
 	//
-	// The resume scenario calls Outage once the sink runs and has a pull
-	// request waiting on the durable, so that the outage cuts the sink's
-	// writes, not what the sink sets up before it reads. It then publishes
-	// an ordinary payload as the held message, in place of RetryPayload,
-	// and calls end just before the admin resume, so the write after the
-	// resume succeeds. If the scenario fails first, end is called when it
-	// ends. end is called once.
+	// The resume scenario calls Outage once the sink has written a first
+	// message and has a pull request waiting on the durable, so that the
+	// outage cuts the sink's writes, not what the sink sets up before it
+	// reads. It then publishes an ordinary payload as the held message, in
+	// place of RetryPayload, and calls end just before the admin resume, so
+	// the write after the resume succeeds. If the scenario fails first, end
+	// is called when it ends. end is called once.
 	//
 	// Two things are required of the sink and the outage:
 	//
 	//   - A write during the outage fails well inside Target.RetryBudget,
-	//     about a second, so the sink retries it more than once before it
+	//     a few seconds, so the sink retries it more than once before it
 	//     parks. The scenario tells a park that spent the budget from one
 	//     that came at once only by its timing: a write that hangs until a
 	//     timeout longer than the budget, or that the sink's client library
@@ -220,9 +220,18 @@ const (
 	// ackWait is the durable's AckWait: how soon what a dead process held
 	// is redelivered.
 	ackWait = 2 * time.Second
-	// retryBudget is Target.RetryBudget, short so the resume scenario
-	// spends it quickly.
-	retryBudget = time.Second
+	// retryBudget is Target.RetryBudget: short, so the resume scenario
+	// spends it quickly, and well over behindGap, so that scenario
+	// publishes the message behind the held one long before the park.
+	retryBudget = 3 * time.Second
+	// behindGap is how long after the held message's delivery the resume
+	// scenario publishes the message behind it. A sink whose batches hold
+	// more than one message may pull once more right after the delivery,
+	// for what the stream already holds (sdk-go/sink does, with MaxAge 0),
+	// and a message that pull brought would be part of the held batch, not
+	// pulled while it is held. A second, so that a stall of the sink's
+	// process doesn't carry that pull past the publish.
+	behindGap = time.Second
 	// poisonBudget is Target.RetryBudget in the scenarios that park on a
 	// poison message: long, so a park that spent the budget, rather than
 	// coming at once (D-18), is told apart from one that didn't by a wide
@@ -292,8 +301,8 @@ type scenario struct {
 	root  string
 	watch *driver.StatusWatcher
 
-	proc *driver.Proc // the sink's last run, for its output on a failure
-	n    int          // the ordinary payloads published so far
+	runs int // the sink's runs so far
+	n    int // the ordinary payloads published so far
 }
 
 // setup starts a NATS server and creates the stream and the durable, for a
@@ -361,11 +370,19 @@ func unique(t *testing.T) string {
 	return hex.EncodeToString(b)
 }
 
-// start runs the sink with the scenario's config document.
+// start runs the sink with the scenario's config document. If the test
+// fails, however it does, the run's output is logged when the test ends.
 func (sc *scenario) start() *driver.Proc {
 	sc.t.Helper()
-	sc.proc = driver.SpawnWithConfig(sc.t, sc.suite.Bin, sc.srv.URL, sc.id, sc.suite.Config(sc.tg), nil)
-	return sc.proc
+	p := driver.SpawnWithConfig(sc.t, sc.suite.Bin, sc.srv.URL, sc.id, sc.suite.Config(sc.tg), nil)
+	sc.runs++
+	run := sc.runs
+	sc.t.Cleanup(func() {
+		if sc.t.Failed() {
+			sc.t.Logf("sink output, run %d:\n%s", run, p.Output())
+		}
+	})
+	return p
 }
 
 // startRunning runs the sink and waits for its first status document,
@@ -377,11 +394,27 @@ func (sc *scenario) startRunning() *driver.Proc {
 	return p
 }
 
+// writeFirst publishes an ordinary message, waits until the sink has
+// written and acked it, and returns its payload. The sink then reads the
+// durable: the harness publishes the first status document, running, before
+// the sink has bound it. A scenario that times the sink from a publish
+// calls writeFirst before that publish, so the time the sink takes to set
+// up isn't counted.
+func (sc *scenario) writeFirst() []byte {
+	sc.t.Helper()
+	p := sc.ordinary()
+	sc.waitSettled(sc.publish(p))
+	sc.waitWrites(p)
+	return p
+}
+
 // parkOnPoison publishes the poison payload and waits for the park, which
 // comes at once, without spending the retry budget (sink.md, D-18). The
 // park is allowed half the budget, so on a slow machine the margin is
-// seconds, while a park that spent the budget comes after all of it. It
-// returns the poison message's stream sequence and the parked document.
+// seconds, while a park that spent the budget comes after all of it. The
+// park is timed from the publish, so the caller has the sink write a
+// message first. It returns the poison message's stream sequence and the
+// parked document.
 func (sc *scenario) parkOnPoison() (uint64, driver.StatusMsg) {
 	sc.t.Helper()
 	published := time.Now()
@@ -462,7 +495,7 @@ func (sc *scenario) waitFor(what string, timeout time.Duration, cond func() (don
 			return
 		}
 		if time.Now().After(deadline) {
-			sc.fatalf("%s: not within %s; %s", what, timeout, state)
+			sc.t.Fatalf("%s: not within %s; %s", what, timeout, state)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -507,23 +540,13 @@ func (sc *scenario) hold(check func(*jetstream.ConsumerInfo) string) {
 	for {
 		info := sc.info()
 		if problem := check(info); problem != "" {
-			sc.fatalf("%s; %s", problem, describe(info))
+			sc.t.Fatalf("%s; %s", problem, describe(info))
 		}
 		if time.Now().After(deadline) {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-}
-
-// fatalf fails the test with the sink's output appended.
-func (sc *scenario) fatalf(format string, args ...any) {
-	sc.t.Helper()
-	msg := fmt.Sprintf(format, args...)
-	if sc.proc != nil {
-		msg += "\nsink output:\n" + sc.proc.Output()
-	}
-	sc.t.Fatal(msg)
 }
 
 // describe summarises the durable's consumer info for a failure message.

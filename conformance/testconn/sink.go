@@ -74,6 +74,8 @@ func newSinkFixture(cfg *Config) *sinkFixture {
 func (f *sinkFixture) load(*runtime.Runtime) (sink.Config, error) {
 	c := f.cfg
 	switch {
+	case c.Subject == "":
+		return sink.Config{}, errors.New("sink mode: subject is not set")
 	case c.Stream == "":
 		return sink.Config{}, errors.New("sink mode: stream is not set")
 	case c.Durable == "":
@@ -162,7 +164,8 @@ func (f *sinkFixture) writeOne(ctx context.Context, m sink.Message) (sink.Outcom
 }
 
 // released reports whether the "retry" message seq may now be written: a
-// resume has come since it first failed.
+// resume has come since it first failed. It stays released, so a write
+// that then fails is retried without another resume.
 func (f *sinkFixture) released(seq uint64) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -171,11 +174,7 @@ func (f *sinkFixture) released(seq uint64) bool {
 		f.failedAt[seq] = f.resumes.Load()
 		return false
 	}
-	if f.resumes.Load() > at {
-		delete(f.failedAt, seq)
-		return true
-	}
-	return false
+	return f.resumes.Load() > at
 }
 
 // appendLine appends line to the output file with one write, which

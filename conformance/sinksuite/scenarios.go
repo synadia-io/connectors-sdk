@@ -53,7 +53,7 @@ func (s *Suite) ackAfterWrite(t *testing.T) {
 		got := sc.writes()
 		for i, seq := range seqs {
 			if info.AckFloor.Stream >= seq && countWrites(got, want[i]) == 0 {
-				sc.fatalf("the message at stream sequence %d is acked but not written (sink.md, D-17: "+
+				t.Fatalf("the message at stream sequence %d is acked but not written (sink.md, D-17: "+
 					"ack only after the write); writes %q, %s", seq, got, describe(info))
 			}
 		}
@@ -84,10 +84,10 @@ func (s *Suite) redeliveryAfterKill(t *testing.T) {
 	first.WaitExit(t, waitLong)
 
 	if got := sc.writes(); countWrites(got, s.KillPayload) != 1 {
-		sc.fatalf("before the restart: writes %q, want the message written once before the process died", got)
+		t.Fatalf("before the restart: writes %q, want the message written once before the process died", got)
 	}
 	if info := sc.info(); info.AckFloor.Stream >= seq || info.NumAckPending != 1 {
-		sc.fatalf("the message at stream sequence %d is not held unacked after the process died between its "+
+		t.Fatalf("the message at stream sequence %d is not held unacked after the process died between its "+
 			"write and its ack; %s", seq, describe(info))
 	}
 
@@ -108,10 +108,7 @@ func (s *Suite) redeliveryAfterKill(t *testing.T) {
 func (s *Suite) parkStopsPulling(t *testing.T) {
 	sc := s.setup(t, "park-stops-pulling", poisonBudget)
 	sc.startRunning()
-
-	first := sc.ordinary()
-	sc.waitSettled(sc.publish(first))
-	sc.waitWrites(first)
+	first := sc.writeFirst()
 
 	poison, parked := sc.parkOnPoison()
 
@@ -119,6 +116,16 @@ func (s *Suite) parkStopsPulling(t *testing.T) {
 	for _, p := range later {
 		sc.publish(p)
 	}
+	// The server acks a publish before it counts the message in the
+	// durable's num_pending, so the count is waited for, and then held to.
+	sc.waitFor("the messages behind the poison one counted in num_pending", waitLong, func() (bool, string) {
+		info := sc.info()
+		if info.Delivered.Stream > poison {
+			t.Fatalf("delivered up to stream sequence %d, past the poison message at %d: a parked sink pulls "+
+				"nothing (sink.md, \"Park\"); %s", info.Delivered.Stream, poison, describe(info))
+		}
+		return info.NumPending == uint64(len(later)), describe(info)
+	})
 	sc.hold(func(info *jetstream.ConsumerInfo) string {
 		switch {
 		case info.NumPending != uint64(len(later)):
@@ -157,6 +164,7 @@ func (s *Suite) skip(t *testing.T) {
 	}
 	sc := s.setup(t, "skip", poisonBudget)
 	sc.startRunning()
+	first := sc.writeFirst()
 
 	poison, parked := sc.parkOnPoison()
 	later := [][]byte{sc.ordinary(), sc.ordinary()}
@@ -187,14 +195,14 @@ func (s *Suite) skip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if desc, isErr := driver.AdminErr(sc.admin("skip", skipKey(poison))); isErr {
-		sc.fatalf("skip with the park reason's seq=%d: %s", poison, desc)
+		t.Fatalf("skip with the park reason's seq=%d: %s", poison, desc)
 	}
 	sc.waitState("running")
-	sc.waitWrites(later...)
+	sc.waitWrites(append([][]byte{first}, later...)...)
 	sc.waitSettled(last)
 
 	if _, err := terms.WaitForAtLeast(1, waitLong); err != nil {
-		sc.fatalf("no terminated advisory: the skipped message was not terminated (+TERM, sink.md D-19): %v", err)
+		t.Fatalf("no terminated advisory: the skipped message was not terminated (+TERM, sink.md D-19): %v", err)
 	}
 	var adv struct {
 		StreamSeq  uint64 `json:"stream_seq"`
@@ -228,6 +236,9 @@ func (s *Suite) skip(t *testing.T) {
 func (s *Suite) resume(t *testing.T) {
 	sc := s.setup(t, "resume", retryBudget)
 	sc.startRunning()
+	// The retry budget is timed from the held message's publish, so the
+	// sink reads the durable by then.
+	first := sc.writeFirst()
 
 	held, endOutage := s.RetryPayload, func() {}
 	if s.Outage != nil {
@@ -242,15 +253,16 @@ func (s *Suite) resume(t *testing.T) {
 		held = sc.ordinary()
 	}
 
+	deliveries := sc.info().Delivered.Consumer // the durable's, before the held message's
 	published := time.Now()
 	retry := sc.publish(held)
 	sc.waitFor("the message delivered", waitLong, func() (bool, string) {
 		info := sc.info()
 		return info.Delivered.Stream >= retry, describe(info)
 	})
-	// A moment for the first write to fail, well inside the budget; the
-	// batch, cut at the delivery, doesn't hold the next message.
-	time.Sleep(100 * time.Millisecond)
+	// Time for the sink to cut the held message's batch, well inside the
+	// budget, so the batch doesn't hold the next message.
+	time.Sleep(behindGap)
 	after := sc.ordinary()
 	last := sc.publish(after)
 	for _, m := range sc.watch.Messages() {
@@ -258,10 +270,10 @@ func (s *Suite) resume(t *testing.T) {
 			continue
 		}
 		if took := time.Since(published); took < sc.tg.RetryBudget {
-			sc.fatalf("parked %s after the publish, before the %s retry budget was spent (sink.md, D-18); "+
+			t.Fatalf("parked %s after the publish, before the %s retry budget was spent (sink.md, D-18); "+
 				"reason %q", took.Round(time.Millisecond), sc.tg.RetryBudget, m.Doc.Reason)
 		}
-		sc.fatalf("the sink parked before the message behind the held one was published, so the " +
+		t.Fatalf("the sink parked before the message behind the held one was published, so the " +
 			"scenario can't check that nothing is pulled while a batch is held")
 	}
 
@@ -279,21 +291,21 @@ func (s *Suite) resume(t *testing.T) {
 	case info.Delivered.Stream != retry:
 		t.Errorf("the message published behind the held one was delivered: a sink pulls nothing while it "+
 			"holds a batch (sink.md, D-18); %s", describe(info))
-	case info.Delivered.Consumer != 1:
+	case info.Delivered.Consumer != deliveries+1:
 		t.Errorf("the held message was delivered %d times, want once: held and retried in process, never "+
-			"handed back with a nak (sink.md, D-18); %s", info.Delivered.Consumer, describe(info))
+			"handed back with a nak (sink.md, D-18); %s", info.Delivered.Consumer-deliveries, describe(info))
 	}
-	if got := sc.writes(); len(got) != 0 {
-		t.Errorf("writes %q while the write fails, want none: no later batch is written while an earlier "+
-			"one is held (sink.md, D-18)", got)
+	if got := sc.writes(); !equalWrites(got, [][]byte{first}) {
+		t.Errorf("writes %q while the write fails, want only %q, written before it: no later batch is "+
+			"written while an earlier one is held (sink.md, D-18)", got, first)
 	}
 
 	endOutage()
 	if desc, isErr := driver.AdminErr(sc.admin("resume", nil)); isErr {
-		sc.fatalf("resume: %s", desc)
+		t.Fatalf("resume: %s", desc)
 	}
 	sc.waitState("running")
-	sc.waitWrites(held, after)
+	sc.waitWrites(first, held, after)
 	sc.waitSettled(last)
 }
 
@@ -320,8 +332,14 @@ func (s *Suite) drain(t *testing.T) {
 	})
 	time.Sleep(time.Second)
 	if info := sc.info(); info.AckFloor.Stream >= slow {
-		sc.fatalf("the slow message is acked a second after its delivery, so a SIGTERM can't land during its "+
-			"write; SlowPayload's write must take longer; %s", describe(info))
+		// The writes are read after the durable, so a message acked by
+		// then and not written now was acked first.
+		if countWrites(sc.writes(), s.SlowPayload) == 0 {
+			t.Fatalf("the slow message is acked but not written, a second after its delivery (sink.md, D-17: "+
+				"ack only after the write); %s", describe(info))
+		}
+		t.Fatalf("the slow message is written and acked a second after its delivery, so a SIGTERM can't land "+
+			"during its write; SlowPayload's write must take longer; %s", describe(info))
 	}
 
 	later := [][]byte{sc.ordinary(), sc.ordinary()}
