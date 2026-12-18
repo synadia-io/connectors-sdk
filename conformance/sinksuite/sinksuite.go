@@ -22,10 +22,16 @@
 //	        Bin:           driver.Build(t, "."),
 //	        Config:        func(tg sinksuite.Target) any { return myConfig(tg) },
 //	        PoisonPayload: []byte(`...`),
-//	        RetryPayload:  []byte(`...`),
+//	        RetryPayload:  []byte(`...`), // or Outage
 //	        ReadBack:      readMyWrites,
 //	    })
 //	}
+//
+// A sink's binary has no payload whose write fails transiently unless it
+// carries test logic for one. Its test can set Outage instead of
+// RetryPayload: the resume scenario then has the test take the sink's
+// external system away, for example through a proxy in front of it, and
+// give it back before the resume.
 //
 // Each scenario starts its own embedded NATS server (natsenv), creates the
 // stream and the durable the sink reads (explicit acks, an AckWait of two
@@ -123,8 +129,38 @@ type Suite struct {
 
 	// RetryPayload is a payload whose write fails transiently, so the sink
 	// holds and retries it until its retry budget is spent and then parks,
-	// until an admin resume; the write after the resume succeeds. Required.
+	// until an admin resume; the write after the resume succeeds. Set
+	// exactly one of RetryPayload and Outage.
 	RetryPayload []byte
+
+	// Outage starts an outage of the sink's external system for tg, during
+	// which every write the sink makes fails transiently, and returns a
+	// func that ends it. Set exactly one of RetryPayload and Outage: the
+	// resume scenario needs one way to fail a write, and with both it
+	// would leave one of them untried.
+	//
+	// The resume scenario calls Outage once the sink runs and has a pull
+	// request waiting on the durable, so that the outage cuts the sink's
+	// writes, not what the sink sets up before it reads. It then publishes
+	// an ordinary payload as the held message, in place of RetryPayload,
+	// and calls end just before the admin resume, so the write after the
+	// resume succeeds. If the scenario fails first, end is called when it
+	// ends. end is called once.
+	//
+	// Two things are required of the sink and the outage:
+	//
+	//   - A write during the outage fails well inside Target.RetryBudget,
+	//     about a second, so the sink retries it more than once before it
+	//     parks. The scenario tells a park that spent the budget from one
+	//     that came at once only by its timing: a write that hangs until a
+	//     timeout longer than the budget, or that the sink's client library
+	//     retries internally for longer, is one attempt, and a sink that
+	//     parks at once on its failure would pass.
+	//   - Once it is set up, the sink keeps a pull request waiting on the
+	//     durable, a long poll, as a sink on sdk-go/sink does. The outage
+	//     starts only when the durable shows one; otherwise the wait for it
+	//     times out and the scenario fails.
+	Outage func(t testing.TB, tg Target) (end func())
 
 	// KillPayload is a payload the sink writes and then dies (SIGKILL)
 	// before it acks the message, on its first delivery only: delivered
@@ -216,8 +252,11 @@ func Run(t *testing.T, s Suite) {
 		t.Fatal("sinksuite: Suite.ReadBack is not set")
 	case len(s.PoisonPayload) == 0:
 		t.Fatal("sinksuite: Suite.PoisonPayload is not set")
-	case len(s.RetryPayload) == 0:
-		t.Fatal("sinksuite: Suite.RetryPayload is not set")
+	case len(s.RetryPayload) == 0 && s.Outage == nil:
+		t.Fatal("sinksuite: neither Suite.RetryPayload nor Suite.Outage is set")
+	case len(s.RetryPayload) > 0 && s.Outage != nil:
+		t.Fatal("sinksuite: Suite.RetryPayload and Suite.Outage are both set: set one, the resume scenario " +
+			"fails a write one way")
 	}
 	if s.Payload == nil {
 		s.Payload = func(n int) []byte { return fmt.Appendf(nil, "msg-%d", n) }
@@ -445,6 +484,18 @@ func (sc *scenario) waitSettled(seq uint64) {
 	sc.waitFor("acks", waitLong, func() (bool, string) {
 		info := sc.info()
 		return info.AckFloor.Stream >= seq && info.NumAckPending == 0, describe(info)
+	})
+}
+
+// waitPulling waits until the sink has a pull request waiting on the
+// durable: it has bound the durable, so what it sets up before it reads is
+// done. The harness publishes the first status document, running, before
+// that.
+func (sc *scenario) waitPulling() {
+	sc.t.Helper()
+	sc.waitFor("a pull request waiting on the durable", waitLong, func() (bool, string) {
+		info := sc.info()
+		return info.NumWaiting > 0, fmt.Sprintf("num_waiting %d, %s", info.NumWaiting, describe(info))
 	})
 }
 

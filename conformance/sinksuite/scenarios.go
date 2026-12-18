@@ -16,6 +16,7 @@ package sinksuite
 import (
 	"encoding/json"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -221,12 +222,28 @@ func (s *Suite) skip(t *testing.T) {
 // nor written, so no later batch is written while an earlier one is held.
 // A resume retries the held message, which is then written, and the sink
 // pulls again and writes the message behind it.
+//
+// The held message is RetryPayload, or, with Suite.Outage, an ordinary
+// payload published during an outage that ends just before the resume.
 func (s *Suite) resume(t *testing.T) {
 	sc := s.setup(t, "resume", retryBudget)
 	sc.startRunning()
 
+	held, endOutage := s.RetryPayload, func() {}
+	if s.Outage != nil {
+		sc.waitPulling()
+		end := s.Outage(t, sc.tg)
+		if end == nil {
+			t.Fatal("sinksuite: Suite.Outage returned no func to end the outage")
+		}
+		var once sync.Once
+		endOutage = func() { once.Do(end) }
+		t.Cleanup(endOutage)
+		held = sc.ordinary()
+	}
+
 	published := time.Now()
-	retry := sc.publish(s.RetryPayload)
+	retry := sc.publish(held)
 	sc.waitFor("the message delivered", waitLong, func() (bool, string) {
 		info := sc.info()
 		return info.Delivered.Stream >= retry, describe(info)
@@ -237,10 +254,15 @@ func (s *Suite) resume(t *testing.T) {
 	after := sc.ordinary()
 	last := sc.publish(after)
 	for _, m := range sc.watch.Messages() {
-		if m.Doc.State == "parked" {
-			sc.fatalf("the sink parked before the message behind the held one was published, so the " +
-				"scenario can't check that nothing is pulled while a batch is held")
+		if m.Doc.State != "parked" {
+			continue
 		}
+		if took := time.Since(published); took < sc.tg.RetryBudget {
+			sc.fatalf("parked %s after the publish, before the %s retry budget was spent (sink.md, D-18); "+
+				"reason %q", took.Round(time.Millisecond), sc.tg.RetryBudget, m.Doc.Reason)
+		}
+		sc.fatalf("the sink parked before the message behind the held one was published, so the " +
+			"scenario can't check that nothing is pulled while a batch is held")
 	}
 
 	parked := sc.waitState("parked")
@@ -266,11 +288,12 @@ func (s *Suite) resume(t *testing.T) {
 			"one is held (sink.md, D-18)", got)
 	}
 
+	endOutage()
 	if desc, isErr := driver.AdminErr(sc.admin("resume", nil)); isErr {
 		sc.fatalf("resume: %s", desc)
 	}
 	sc.waitState("running")
-	sc.waitWrites(s.RetryPayload, after)
+	sc.waitWrites(held, after)
 	sc.waitSettled(last)
 }
 

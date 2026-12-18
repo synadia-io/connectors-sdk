@@ -5,7 +5,7 @@ Runs a connector *binary* (any language) against a real embedded NATS server, dr
 ## Layout
 
 - `contract_test.go` — the contract suite: the 15 tests every SDK's harness must pass (spec and check modes, the config document, the unresolved-secret guard, status, park/resume/skip, redaction, the SIGTERM drain, crash and restart, the routing guard, and the claim set: the whole suite's surface under a credential holding exactly the subjects `spec/credentials.md` lists). It runs against `testconn/` by default.
-- `sink_test.go` — runs the sink scenarios of `sinksuite/` against testconn's sink mode.
+- `sink_test.go` — runs the sink scenarios of `sinksuite/` against testconn's sink mode: `TestSink` with its trigger payloads, and `TestSinkOutage` with an outage of the directory its output file is in (`Suite.Outage`) in place of the `retry` payload.
 - `testconn/` — the fixture connector on sdk-go: it subscribes to one subject, counts messages, and parks on special bodies, so the suite can exercise each contract surface. In sink mode it is a sink on `sdk-go/sink` instead.
 - `sinksuite/` — the sink scenarios (`spec/sink.md`): ack after write, redelivery after a kill, park, skip, resume, drain and the sink cursor, as a package another module can import.
 - `driver/` — builds a connector directory once per run, spawns the binary with the launch environment, waits on output markers, and asserts the lifecycle contract (`StopGraceful`: SIGTERM, drain, exit 0).
@@ -13,7 +13,7 @@ Runs a connector *binary* (any language) against a real embedded NATS server, dr
 - `assert/` — subscribe-and-collect NATS assertions, headers included.
 - `specschema/` — compiles `../spec/*.schema.json` for validation.
 
-`driver`, `natsenv`, `assert` and `specschema` are importable, so a connector repo can write its own conformance suites on them (`github.com/synadia-io/connectors-sdk/conformance/...`). So is `sinksuite`: a connector's own sink runs the same sink scenarios against itself, with `sinksuite.Run` and the payloads that make it fail (see its package documentation).
+`driver`, `natsenv`, `assert` and `specschema` are importable, so a connector repo can write its own conformance suites on them (`github.com/synadia-io/connectors-sdk/conformance/...`). So is `sinksuite`: a connector's own sink runs the same sink scenarios against itself, with `sinksuite.Run` and the payloads that make it fail. A sink whose binary has no payload that fails transiently gives the resume scenario an outage of its external system instead (`Suite.Outage`), which the test starts and ends, for example through a proxy in front of the system (see the package documentation).
 
 ## Running
 
@@ -87,6 +87,8 @@ The fixture reads one message at a time. It writes a message by appending the li
 | `kill-after-write` | Write it, then send SIGKILL to its own process before the ack. Delivered again, after a restart, it finds its line already in `output`, writes it again and acks it. |
 | `slow` | Wait five seconds, then write it, so a SIGTERM can land mid-write. |
 | anything else | Write it. |
+
+A write to `output` that fails, as it does while the directory `output` is in is missing, fails transiently: the fixture holds the message and retries it, and once the retry budget is spent parks with `retry-budget-spent/write-failed seq=<seq>`. `TestSinkOutage` relies on this: its outage points the directory, a symlink, at one that doesn't exist.
 
 In sink mode the admin hooks are the sink's (`spec/sink.md`, D-19), not the ones above: `resume` retries what the fixture holds, and `skip` takes the `seq=` of the park reason as its key, terminates that message and then behaves like `resume`.
 

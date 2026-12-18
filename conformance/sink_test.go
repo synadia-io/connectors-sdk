@@ -47,6 +47,59 @@ func TestSink(t *testing.T) {
 	})
 }
 
+// TestSinkOutage runs the scenarios with Suite.Outage in place of
+// RetryPayload, as a sink with no payload that fails on cue does. testconn
+// writes through a symlink to tg.Dir; the outage points it at a directory
+// that doesn't exist, so each write fails and the fixture retries it, and
+// ending the outage points it back. The kill and drain scenarios are left
+// out: they don't use the outage, and TestSink runs them.
+func TestSinkOutage(t *testing.T) {
+	sinksuite.Run(t, sinksuite.Suite{
+		Bin: testconnBin(t),
+		Config: func(tg sinksuite.Target) any {
+			return testconnConfig(tg.Subject, map[string]any{
+				"mode":            "sink",
+				"stream":          tg.Stream,
+				"durable":         tg.Durable,
+				"retry_budget_ms": tg.RetryBudget.Milliseconds(),
+				"output":          filepath.Join(outputLink(tg), "out.txt"),
+			})
+		},
+		PoisonPayload: []byte("poison"),
+		Outage: func(t testing.TB, tg sinksuite.Target) func() {
+			pointLink(t, tg, "missing")
+			return func() { pointLink(t, tg, ".") }
+		},
+		ReadBack: readTestconnOutput,
+	})
+}
+
+// outputLink returns the symlink TestSinkOutage's testconn writes through,
+// creating it, pointing at tg.Dir, on the first call for tg. Config has no
+// t to fail, so an error it can't recover from panics.
+func outputLink(tg sinksuite.Target) string {
+	link := filepath.Join(tg.Dir, "link")
+	if _, err := os.Lstat(link); errors.Is(err, os.ErrNotExist) {
+		if err := os.Symlink(".", link); err != nil {
+			panic(err)
+		}
+	}
+	return link
+}
+
+// pointLink points tg's output link at target, relative to tg.Dir, in one
+// rename.
+func pointLink(t testing.TB, tg sinksuite.Target, target string) {
+	t.Helper()
+	tmp := filepath.Join(tg.Dir, "link.tmp")
+	if err := os.Symlink(target, tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, outputLink(tg)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // testconnOutput is the file testconn's sink writes to for tg.
 func testconnOutput(tg sinksuite.Target) string { return filepath.Join(tg.Dir, "out.txt") }
 
