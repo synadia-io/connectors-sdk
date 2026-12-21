@@ -33,8 +33,9 @@ Current contents:
   endpoints (D-8).
 - **[lifecycle.md](lifecycle.md)** — park semantics (D-15), the reason
   strings the harness itself produces, and drain semantics (D-16).
-- **[sink.md](sink.md)** — what a sink owes: ack after the write
-  (D-17), holding and retrying a failed batch without a nak (D-18), what
+- **[sink.md](sink.md)** — what a sink owes: the longest it leaves its
+  durable without a pull request, ack after the write (D-17), holding
+  and retrying a failed batch without a nak (D-18), what
   a park holds, the park reason grammar and the skip key (D-19), the
   losses on core NATS, drain, and a known gap for a manifest whose image
   carries more than one connector.

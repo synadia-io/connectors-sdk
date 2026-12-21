@@ -2,8 +2,9 @@
 
 Language-neutral contract for a sink: a connector that reads messages
 from NATS and writes them to an external system (`class: sink` in
-`manifest.md`). It says when a sink acks a message, what it does when a
-write fails, what a park holds, and what `skip` means for a message.
+`manifest.md`). It says how often a sink pulls, when it acks a message,
+what it does when a write fails, what a park holds, and what `skip`
+means for a message.
 
 A sink reads either a durable JetStream pull consumer, called the
 durable below, or a core NATS subscription. The rules are written for
@@ -11,6 +12,21 @@ the durable; "Core NATS" says how they change without one. Related:
 `credentials.md` (a sink's grants), `lifecycle.md` (park, D-15, and
 drain, D-16), `admin.md` (`resume` and `skip`), `status.md` (the sink's
 cursor, D-7).
+
+## Pulling
+
+From its first pull request on, a running sink that holds no message
+doesn't leave the durable without a pull request for longer than one
+second. It keeps a request waiting there, a long poll, or sends short
+ones at least that often.
+
+A sink stops pulling while it holds a batch whose write failed (D-18),
+while it is parked ("Park") and when it drains ("Drain"). The bound is
+what tells such a sink from one that is only between two pulls: a sink
+that still pulled would have sent a request within the second.
+
+A pull request that fails, as during an outage of NATS, is outside the
+bound. The sink may retry it with a backoff longer than one second.
 
 ## Ack after the write (D-17)
 
