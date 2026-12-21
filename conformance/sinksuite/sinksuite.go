@@ -76,6 +76,15 @@
 // write, so a connector that skips both of those scenarios has no such
 // proof.
 //
+// That a sink pulls nothing, parked or holding a batch, is seen only over
+// a window. The park and resume scenarios watch the durable for longer
+// than the second a running sink may leave it without a pull request
+// (sink.md, "Pulling"), so a sink whose pull loop still runs is seen to
+// pull. A sink that pulled less often once it should have stopped would
+// not be, and no window rules that out. The scenarios rely on that rule
+// and don't check it: a sink that leaves the durable without a pull
+// request for longer than a second while it runs is not failed for it.
+//
 // The status schema is read through specschema, so a suite run from
 // another module sets CONFORMANCE_SPEC_DIR (conformance/README.md).
 package sinksuite
@@ -220,10 +229,12 @@ const (
 	// ackWait is the durable's AckWait: how soon what a dead process held
 	// is redelivered.
 	ackWait = 2 * time.Second
-	// retryBudget is Target.RetryBudget: short, so the resume scenario
-	// spends it quickly, and well over behindGap, so that scenario
-	// publishes the message behind the held one long before the park.
-	retryBudget = 3 * time.Second
+	// pullGap is the longest a running sink that holds no message leaves
+	// the durable without a pull request (sink.md, "Pulling"). A sink that
+	// should have stopped pulling, and whose pull loop still runs, sends a
+	// request within it, so a scenario that holds a sink to pulling nothing
+	// watches the durable for longer than this.
+	pullGap = time.Second
 	// behindGap is how long after the held message's delivery the resume
 	// scenario publishes the message behind it. A sink whose batches hold
 	// more than one message may pull once more right after the delivery,
@@ -232,14 +243,21 @@ const (
 	// pulled while it is held. A second, so that a stall of the sink's
 	// process doesn't carry that pull past the publish.
 	behindGap = time.Second
+	// retryBudget is Target.RetryBudget: short, so the resume scenario
+	// spends it quickly. That scenario publishes the message behind the
+	// held one behindGap into the budget and reads the durable when the
+	// sink parks, so it watches the held batch for the rest of the budget:
+	// pullGap, and a second over it for a stall of the sink's process.
+	retryBudget = behindGap + pullGap + time.Second
 	// poisonBudget is Target.RetryBudget in the scenarios that park on a
 	// poison message: long, so a park that spent the budget, rather than
 	// coming at once (D-18), is told apart from one that didn't by a wide
 	// margin, whatever the machine's speed.
 	poisonBudget = 10 * time.Second
 	// pullWindow is how long a scenario watches the durable to see that a
-	// parked sink pulls nothing.
-	pullWindow = 1500 * time.Millisecond
+	// parked sink pulls nothing: pullGap, and a second and a half over it
+	// for a stall of the sink's process.
+	pullWindow = pullGap + 1500*time.Millisecond
 	// waitLong bounds a wait for something the sink does, generously, so
 	// that a slow machine doesn't fail the suite.
 	waitLong = 15 * time.Second

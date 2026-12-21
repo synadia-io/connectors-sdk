@@ -104,7 +104,10 @@ func (s *Suite) redeliveryAfterKill(t *testing.T) {
 // message parks the sink at once, without spending the retry budget, with
 // the reason "<code> seq=<n>", n its stream sequence; a parked sink stops
 // pulling, so the messages published behind it stay in the durable's
-// num_pending, and it holds the poison message unacked and unwritten.
+// num_pending, and it holds the poison message unacked and unwritten. The
+// durable is watched for pullWindow, longer than a running sink goes
+// without a pull request (sink.md, "Pulling"), so a parked sink that still
+// pulled as it does while it runs is seen to.
 func (s *Suite) parkStopsPulling(t *testing.T) {
 	sc := s.setup(t, "park-stops-pulling", poisonBudget)
 	sc.startRunning()
@@ -228,6 +231,9 @@ func (s *Suite) skip(t *testing.T) {
 // until the retry budget is spent, and only then does the sink park, on
 // that message. A message published while it is held is neither delivered
 // nor written, so no later batch is written while an earlier one is held.
+// That message is published with more of the retry budget left than a
+// running sink goes without a pull request (sink.md, "Pulling"), so a sink
+// that still pulled as it does while it runs has pulled it by the park.
 // A resume retries the held message, which is then written, and the sink
 // pulls again and writes the message behind it.
 //
